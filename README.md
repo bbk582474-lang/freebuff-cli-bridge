@@ -28,10 +28,8 @@ CLI 路径不在 `PATH` 时，用环境变量 `FREEBUFF_CLI` 指定（如 `C:\Us
 ## 安装与登录
 
 ```sh
-# npm 发布后
-magpie plugin add freebuff-cli-bridge
-# 或 GitHub
-magpie plugin add github:<owner>/freebuff-cli-bridge
+# GitHub
+magpie plugin add github:bbk582474-lang/freebuff-cli-bridge
 # 或本地目录 / tgz
 magpie plugin add ./freebuff-cli-bridge
 ```

@@ -8,6 +8,15 @@
   },
   "description": "Freebuff CLI bridge for Magpie: drives the official freebuff CLI through a PTY, using the account's official daily free quota.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bbk582474-lang/freebuff-cli-bridge.git"
+  },
+  "homepage": "https://github.com/bbk582474-lang/freebuff-cli-bridge#readme",
+  "bugs": {
+    "url": "https://github.com/bbk582474-lang/freebuff-cli-bridge/issues"
+  },
+  "author": "bbk582474-lang",
   "keywords": [
     "magpie",
     "magpie-plugin",
