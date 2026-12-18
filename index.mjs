@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const PROVIDER = 'freebuff-cli'
@@ -36,6 +36,155 @@ function stateFile() {
 
 function sanitizeName(value) {
   return String(value || 'account').replace(/[^A-Za-z0-9._@-]+/g, '_').slice(0, 80) || 'account'
+}
+
+const CLI_META_URL = 'https://registry.npmjs.org/freebuff/latest'
+const CLI_DOWNLOAD_ORIGIN = 'https://codebuff.com'
+const CLI_INSTALL_TIMEOUT_MS = 180000
+
+function cliBinDir() {
+  return process.env.FREEBUFF_CLI_BIN_DIR || path.join(os.homedir(), '.config', 'freebuff-cli-bridge', 'bin')
+}
+
+function managedCliPath() {
+  return path.join(cliBinDir(), process.platform === 'win32' ? 'freebuff.exe' : 'freebuff')
+}
+
+function pathLookup(name) {
+  const dirs = String(process.env.PATH || '')
+    .split(path.delimiter)
+    .filter(Boolean)
+  const exts = process.platform === 'win32' ? ['', ...String(process.env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';')] : ['']
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, ext && !name.toLowerCase().endsWith(ext.toLowerCase()) ? name + ext : name)
+      try {
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate
+      } catch {
+        // keep looking
+      }
+    }
+  }
+  return null
+}
+
+/** Locate an installed official freebuff CLI: env → managed copy → PATH → known install dirs. */
+function findCli() {
+  const envCli = process.env.FREEBUFF_CLI
+  if (envCli) {
+    try {
+      if (fs.existsSync(envCli)) return envCli
+    } catch {
+      // ignore
+    }
+  }
+  const managed = managedCliPath()
+  try {
+    if (fs.existsSync(managed)) return managed
+  } catch {
+    // ignore
+  }
+  const names = process.platform === 'win32' ? ['freebuff.exe', 'freebuff.cmd', 'freebuff.bat'] : ['freebuff']
+  for (const name of names) {
+    const found = pathLookup(name)
+    if (found) return found
+  }
+  const extra =
+    process.platform === 'win32'
+      ? [
+          path.join(process.env.APPDATA || '', 'npm', 'freebuff.cmd'),
+          path.join(process.env.APPDATA || '', 'npm', 'freebuff.exe'),
+          path.join(os.homedir(), '.bun', 'bin', 'freebuff.exe'),
+          path.join(os.homedir(), 'AppData', 'Local', 'Programs', 'freebuff', 'freebuff.exe'),
+        ]
+      : [
+          path.join(os.homedir(), '.local', 'bin', 'freebuff'),
+          path.join(os.homedir(), '.bun', 'bin', 'freebuff'),
+          '/usr/local/bin/freebuff',
+          '/opt/homebrew/bin/freebuff',
+        ]
+  for (const candidate of extra) {
+    try {
+      if (candidate && fs.existsSync(candidate)) return candidate
+    } catch {
+      // ignore
+    }
+  }
+  return null
+}
+
+/**
+ * Download the official freebuff CLI from the official release URL into
+ * ~/.config/freebuff-cli-bridge/bin when no local CLI can be found.
+ * Uses the same archive + sha256 as the official npm launcher.
+ */
+async function installCli() {
+  const metaUrl = process.env.FREEBUFF_CLI_META_URL || CLI_META_URL
+  const metaRes = await fetch(metaUrl, {
+    headers: { accept: 'application/json' },
+    signal: AbortSignal.timeout(20000),
+  })
+  if (!metaRes.ok) throw new Error(`npm registry HTTP ${metaRes.status}`)
+  const meta = await metaRes.json()
+  const version = String(meta?.version || '')
+  const checksums = meta?.binaryChecksums && typeof meta.binaryChecksums === 'object' ? meta.binaryChecksums : {}
+  if (!/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
+    throw new Error('unexpected npm version')
+  }
+  const arch = process.arch === 'x64' ? 'x64' : process.arch === 'arm64' ? 'arm64' : process.arch
+  let target = `${process.platform}-${arch}`
+  if (!checksums[target] && checksums[`${target}-baseline`]) target = `${target}-baseline`
+  if (!checksums[target]) throw new Error(`no Freebuff CLI build for ${process.platform}-${arch}`)
+
+  const origin = process.env.FREEBUFF_CLI_DOWNLOAD_ORIGIN || CLI_DOWNLOAD_ORIGIN
+  const url = `${origin}/api/releases/download/${version}/freebuff-${target}.tar.gz`
+  const res = await fetch(url, { signal: AbortSignal.timeout(CLI_INSTALL_TIMEOUT_MS), redirect: 'follow' })
+  if (!res.ok) throw new Error(`download HTTP ${res.status}`)
+  const buf = Buffer.from(await res.arrayBuffer())
+  const digest = crypto.createHash('sha256').update(buf).digest('hex')
+  if (digest !== String(checksums[target]).toLowerCase()) throw new Error('archive checksum mismatch')
+
+  const binDir = cliBinDir()
+  fs.mkdirSync(binDir, { recursive: true })
+  const archive = path.join(binDir, `freebuff-${target}.tar.gz`)
+  fs.writeFileSync(archive, buf)
+  let extracted = false
+  for (const tarCmd of process.platform === 'win32' ? ['tar.exe', 'tar'] : ['tar']) {
+    try {
+      const result = spawnSync(tarCmd, ['-xzf', archive, '-C', binDir], { stdio: 'ignore', timeout: 120000 })
+      if (!result.error && result.status === 0) {
+        extracted = true
+        break
+      }
+    } catch {
+      // try next
+    }
+  }
+  fs.rmSync(archive, { force: true })
+  if (!extracted) throw new Error('could not extract the CLI archive (tar missing?)')
+  const bin = managedCliPath()
+  if (!fs.existsSync(bin)) throw new Error('CLI binary missing after extraction')
+  if (process.platform !== 'win32') fs.chmodSync(bin, 0o755)
+  return bin
+}
+
+let cliInstall = null
+
+async function ensureCli() {
+  const found = findCli()
+  if (found) return found
+  if (process.env.FREEBUFF_CLI_AUTO_INSTALL === '0') return null
+  if (!cliInstall) {
+    cliInstall = installCli()
+      .catch((err) => {
+        if (process.env.FREEBUFF_CLI_DEBUG === '1') console.error('[freebuff-cli-bridge] CLI auto-install failed:', err?.message ?? err)
+        return null
+      })
+      .finally(() => {
+        cliInstall = null
+      })
+  }
+  return cliInstall
 }
 
 function contentToText(content) {
@@ -600,6 +749,14 @@ export const FreebuffCliBridgePlugin = async () => {
             const timeoutMs =
               Number(process.env.FREEBUFF_CLI_TIMEOUT_MS) > 0 ? Number(process.env.FREEBUFF_CLI_TIMEOUT_MS) : DEFAULT_TIMEOUT_MS
             const workdir = process.env.FREEBUFF_CLI_WORKDIR || path.join(os.homedir(), '.freebuff-cli-work')
+            const cliPath = process.env.FREEBUFF_CLI_HELPER ? process.env.FREEBUFF_CLI || 'freebuff' : await ensureCli()
+            if (!cliPath) {
+              return errorResponse(
+                '本机没有找到官方 freebuff CLI，自动下载也没有成功。请执行 npm install -g freebuff，或设置 FREEBUFF_CLI 指向 freebuff(.exe)。',
+                502,
+                'cli_not_found',
+              )
+            }
             const state = loadState()
             let attempts = 0
             let lastError = ''
@@ -614,7 +771,7 @@ export const FreebuffCliBridgePlugin = async () => {
                   { prompt, cwd: workdir, timeout_ms: timeoutMs },
                   {
                     timeoutMs,
-                    env: { ...process.env, FREEBUFF_CONFIG_DIR: account.configDir },
+                    env: { ...process.env, FREEBUFF_CONFIG_DIR: account.configDir, FREEBUFF_CLI: cliPath },
                   },
                 ),
               )
@@ -705,4 +862,9 @@ export const _internal = {
   accountsDir,
   stateFile,
   startBrowserSignIn,
+  findCli,
+  ensureCli,
+  installCli,
+  managedCliPath,
+  cliBinDir,
 }

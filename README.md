@@ -25,6 +25,15 @@
 
 CLI 路径不在 `PATH` 时，用环境变量 `FREEBUFF_CLI` 指定（如 `C:\Users\me\AppData\Roaming\npm\freebuff.cmd`）。
 
+### 没装官方 CLI 时：自动下载
+
+第一次请求时插件会按顺序找官方 CLI：`FREEBUFF_CLI` → 自己下载的 `~/.config/freebuff-cli-bridge/bin/freebuff(.exe)` → `PATH` 与常见安装目录。都找不到时，插件会从官方 npm 元数据取最新版本，下载官方发布包 `https://codebuff.com/api/releases/download/<version>/freebuff-<platform>-<arch>.tar.gz`，校验 `sha256` 后解压到 `~/.config/freebuff-cli-bridge/bin/` 并自动使用（Windows 用系统自带 `tar.exe` 解压，约 50MB）。
+
+- 关闭自动下载：设 `FREEBUFF_CLI_AUTO_INSTALL=0`
+- 自己指定 CLI：设 `FREEBUFF_CLI=/path/to/freebuff`
+- 改下载目录：设 `FREEBUFF_CLI_BIN_DIR`
+- 需要能访问 `registry.npmjs.org` 和 `codebuff.com`
+
 ## 安装与登录
 
 ```sh

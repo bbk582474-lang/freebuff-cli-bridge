@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { FreebuffCliBridgePlugin, _internal } from './index.mjs'
 
-const { messagesToPrompt, jsonCompletion, sseCompletion, collectAccounts, pickAccount, startBrowserSignIn } = _internal
+const { messagesToPrompt, jsonCompletion, sseCompletion, collectAccounts, pickAccount, startBrowserSignIn, findCli, managedCliPath } = _internal
 
 test('messagesToPrompt: single user message is passed through with system text', () => {
   assert.equal(messagesToPrompt([{ role: 'user', content: 'hi' }]), 'hi')
@@ -190,6 +190,25 @@ test('browser sign-in creates an isolated CLI account directory', async () => {
     globalThis.fetch = realFetch
     delete process.env.FREEBUFF_CLI_ACCOUNTS_DIR
     delete process.env.FREEBUFF_LOGIN_POLL_MS
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+test('findCli prefers FREEBUFF_CLI and managedCliPath follows the bin dir', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fb-cli-find-'))
+  const oldCli = process.env.FREEBUFF_CLI
+  const oldBin = process.env.FREEBUFF_CLI_BIN_DIR
+  try {
+    const fake = path.join(tmp, process.platform === 'win32' ? 'freebuff.exe' : 'freebuff')
+    fs.writeFileSync(fake, '')
+    process.env.FREEBUFF_CLI_BIN_DIR = tmp
+    assert.equal(managedCliPath(), fake)
+    process.env.FREEBUFF_CLI = fake
+    assert.equal(findCli(), fake)
+  } finally {
+    if (oldCli === undefined) delete process.env.FREEBUFF_CLI
+    else process.env.FREEBUFF_CLI = oldCli
+    if (oldBin === undefined) delete process.env.FREEBUFF_CLI_BIN_DIR
+    else process.env.FREEBUFF_CLI_BIN_DIR = oldBin
     fs.rmSync(tmp, { recursive: true, force: true })
   }
 })
