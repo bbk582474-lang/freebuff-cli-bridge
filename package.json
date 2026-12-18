@@ -1,0 +1,38 @@
+{
+  "name": "freebuff-cli-bridge",
+  "version": "0.2.0",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs"
+  },
+  "description": "Freebuff CLI bridge for Magpie: drives the official freebuff CLI through a PTY, using the account's official daily free quota.",
+  "license": "MIT",
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "provider",
+    "freebuff",
+    "freebuff-cli"
+  ],
+  "files": [
+    "index.mjs",
+    "cli_helper.py",
+    "cli_helper_bun.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "magpie": {
+    "name": "Freebuff CLI (bridge)",
+    "summary": {
+      "en": "Use the official Freebuff CLI's daily free quota from any Magpie agent. Windows, Linux and macOS.",
+      "zh": "通过官方 freebuff CLI 的 PTY 桥接，在 Magpie 里使用账号每日免费额度（支持 Windows / Linux / macOS，多账号轮询）。"
+    }
+  },
+  "scripts": {
+    "test": "node --test test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
