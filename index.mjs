@@ -342,7 +342,7 @@ function enqueue(task) {
   return run
 }
 
-function runHelper(input, { timeoutMs = DEFAULT_TIMEOUT_MS, env = process.env } = {}) {
+function runHelper(input, { timeoutMs = DEFAULT_TIMEOUT_MS, env = process.env, signal } = {}) {
   return new Promise((resolve) => {
     const customHelper = env.FREEBUFF_CLI_HELPER
     let runner
@@ -369,10 +369,12 @@ function runHelper(input, { timeoutMs = DEFAULT_TIMEOUT_MS, env = process.env } 
     let stdout = ''
     let stderr = ''
     let done = false
+    let onAbort = null
     const finish = (result) => {
       if (done) return
       done = true
       clearTimeout(timer)
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort)
       resolve(result)
     }
     const timer = setTimeout(() => {
@@ -415,6 +417,29 @@ function runHelper(input, { timeoutMs = DEFAULT_TIMEOUT_MS, env = process.env } 
         })
       }
     })
+
+    if (signal) {
+      onAbort = () => {
+        try {
+          child.kill('SIGTERM')
+        } catch {
+          // ignore
+        }
+        setTimeout(() => {
+          try {
+            child.kill('SIGKILL')
+          } catch {
+            // ignore
+          }
+        }, 3000).unref?.()
+        finish({ ok: false, error: 'request aborted', code: 'aborted' })
+      }
+      if (signal.aborted) {
+        onAbort()
+        return
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
 
     try {
       child.stdin.write(JSON.stringify(input))
@@ -772,6 +797,7 @@ export const FreebuffCliBridgePlugin = async () => {
                   {
                     timeoutMs,
                     env: { ...process.env, FREEBUFF_CONFIG_DIR: account.configDir, FREEBUFF_CLI: cliPath },
+                    signal: init?.signal,
                   },
                 ),
               )
@@ -793,6 +819,15 @@ export const FreebuffCliBridgePlugin = async () => {
                 saveState(state)
                 lastError = `${account.id}: ${result.error || result.code}`
                 continue
+              }
+
+              if (result.code === 'aborted') {
+                return errorResponse('request aborted by the caller', 499, 'aborted')
+              }
+              if (result.code === 'busy') {
+                return errorResponse('Freebuff CLI bridge is busy with another request; try again shortly.', 503, 'cli_busy', {
+                  'retry-after': '5',
+                })
               }
 
               return errorResponse(result.error || 'Freebuff CLI bridge failed', 502, result.code || 'cli_bridge_failed')

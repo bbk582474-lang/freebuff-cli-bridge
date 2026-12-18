@@ -152,7 +152,16 @@ def main():
 
     lock_path = config / ".freebuff-bridge.lock"
     with lock_path.open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock_deadline = time.time() + max(1.0, float(os.environ.get("FREEBUFF_CLI_LOCK_TIMEOUT_MS") or 30000) / 1000.0)
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.time() >= lock_deadline:
+                    emit({"type": "result", "ok": False, "text": "", "error": "Freebuff CLI bridge is busy with another request", "code": "busy"})
+                    return
+                time.sleep(0.2)
 
         original_raw = settings.read_text() if settings.exists() else None
         original = {}
@@ -206,6 +215,16 @@ def main():
         )
         pgid = process.pid
         os.close(slave)
+
+        def _handle_term(signum, frame):
+            try:
+                os.killpg(pgid, signal.SIGTERM)
+            except Exception:
+                pass
+            raise SystemExit(143)
+
+        signal.signal(signal.SIGTERM, _handle_term)
+        signal.signal(signal.SIGINT, _handle_term)
 
         raw = bytearray()
         started = time.time()

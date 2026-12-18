@@ -88,8 +88,8 @@ function listChatFiles(projectsDir) {
   return out.sort()
 }
 
-function acquireLock(lockPath) {
-  const deadline = Date.now() + 30000
+function acquireLock(lockPath, timeoutMs = 30000) {
+  const deadline = Date.now() + timeoutMs
   for (;;) {
     try {
       const fd = fs.openSync(lockPath, 'wx')
@@ -103,7 +103,7 @@ function acquireLock(lockPath) {
         }
       }
     } catch (err) {
-      if (err?.code !== 'EEXIST') return () => {}
+      if (err?.code !== 'EEXIST') return null
       try {
         const stat = fs.statSync(lockPath)
         if (Date.now() - stat.mtimeMs > 10 * 60 * 1000) {
@@ -113,7 +113,7 @@ function acquireLock(lockPath) {
       } catch {
         // ignore
       }
-      if (Date.now() > deadline) return () => {}
+      if (Date.now() > deadline) return null
       Bun.sleepSync(200)
     }
   }
@@ -176,7 +176,12 @@ async function main() {
   fs.mkdirSync(cwd, { recursive: true })
   fs.mkdirSync(config, { recursive: true })
 
-  const releaseLock = acquireLock(path.join(config, '.freebuff-bridge.lock'))
+  const lockTimeoutMs = Number(process.env.FREEBUFF_CLI_LOCK_TIMEOUT_MS) > 0 ? Number(process.env.FREEBUFF_CLI_LOCK_TIMEOUT_MS) : 30000
+  const releaseLock = acquireLock(path.join(config, '.freebuff-bridge.lock'), lockTimeoutMs)
+  if (!releaseLock) {
+    emit({ type: 'result', ok: false, text: '', error: 'Freebuff CLI bridge is busy with another request', code: 'busy' })
+    return
+  }
   let restoreSettings = () => {}
   try {
     const originalRaw = fs.existsSync(settings) ? fs.readFileSync(settings, 'utf8') : null
@@ -247,6 +252,29 @@ async function main() {
           }
         },
       },
+    })
+
+    const killProcTree = () => {
+      try {
+        proc.kill()
+      } catch {
+        // ignore
+      }
+      if (process.platform === 'win32') {
+        try {
+          Bun.spawnSync(['taskkill', '/PID', String(proc.pid), '/T', '/F'], { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' })
+        } catch {
+          // ignore
+        }
+      }
+    }
+    process.on('SIGTERM', () => {
+      killProcTree()
+      process.exit(143)
+    })
+    process.on('SIGINT', () => {
+      killProcTree()
+      process.exit(143)
     })
 
     const emitted = new Map()
@@ -339,19 +367,7 @@ async function main() {
       // ignore
     }
     await sleep(600)
-    try {
-      proc.kill()
-    } catch {
-      // ignore
-    }
-    if (process.platform === 'win32') {
-      // Kill the whole process tree (cmd wrapper + real CLI binary), otherwise ConPTY stays open.
-      try {
-        Bun.spawnSync(['taskkill', '/PID', String(proc.pid), '/T', '/F'], { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' })
-      } catch {
-        // ignore
-      }
-    }
+    killProcTree()
     emit({ type: 'result', ok: Boolean(answer), text: answer, error, code: answer ? '' : errorCode, conversationId })
   } catch (err) {
     emit({ type: 'result', ok: false, text: '', error: `official Freebuff CLI helper failed: ${err?.message ?? err}`, code: 'error' })
