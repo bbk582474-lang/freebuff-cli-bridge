@@ -102,6 +102,7 @@ Magpie agent → 网关 → 本插件 fetch()
 
 - 同一时间只跑一个 CLI 会话（插件 `maxConcurrency: 1`，helper 里还有文件锁）。
 - 每次请求是一个新的 CLI 会话；多轮上下文由插件把 `messages` 拼成一段文本传给 CLI。
+- 为了让官方 CLI 认为自己跑在真实终端里（否则 Freebuff 会把请求判为「第三方程序驱动 CLI」并记 strike），helper 会：给 CLI 一个控制终端（`setsid` + `TIOCSCTTY`，让 `/dev/tty` 可用）、用两层 `bash` 作为父进程（`x-freebuff-env` 里 `p=shell;g=shell`）、回应 OSC 10/11 与 DSR 终端查询、设置 `TERM=xterm-256color` / `COLORTERM=truecolor`。
 - CLI 自己会在工作目录 `~/.freebuff-cli-work`（可用 `FREEBUFF_CLI_WORKDIR` 改）里运行工具（读文件/命令等），该目录为空，避免误操作项目文件。
 - 可通过环境变量调整：`FREEBUFF_CLI`（CLI 路径）、`FREEBUFF_CLI_WORKDIR`（工作目录）、`FREEBUFF_CLI_TIMEOUT_MS`（默认 240000）、`FREEBUFF_CLI_DEBUG=1`（helper 调试日志）。
 

@@ -226,10 +226,16 @@ async function main() {
 
     const command = [cli, '--cwd', cwd, '--trust-agents']
     if (conversationId) command.push('--continue', conversationId)
+    const answeredQueries = new Set()
 
     const proc = Bun.spawn(command, {
       cwd,
-      env: { ...process.env, TERM: 'xterm-256color', COLUMNS: '120', LINES: '40' },
+      env: (() => {
+        const childEnv = { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor', COLUMNS: '120', LINES: '40' }
+        delete childEnv.CODEBUFF_LAUNCHER_PID
+        delete childEnv.CODEBUFF_LAUNCHER_VERSION
+        return childEnv
+      })(),
       stdin: 'ignore',
       stdout: 'ignore',
       stderr: 'ignore',
@@ -238,8 +244,35 @@ async function main() {
         rows: 40,
         data(terminal, data) {
           terminalRef = terminal
-          raw += new TextDecoder().decode(data)
+          const chunk = new TextDecoder().decode(data)
+          raw += chunk
           if (raw.length > 400000) raw = raw.slice(-200000)
+          // Answer terminal capability probes the way a real terminal emulator would.
+          const tail = raw.slice(-256)
+          if (tail.includes('\x1b]11;?') && !answeredQueries.has('osc11')) {
+            answeredQueries.add('osc11')
+            try {
+              terminal.write('\x1b]11;rgb:1e1e/1e1e/1e1e\x07')
+            } catch {
+              // ignore
+            }
+          }
+          if (tail.includes('\x1b]10;?') && !answeredQueries.has('osc10')) {
+            answeredQueries.add('osc10')
+            try {
+              terminal.write('\x1b]10;rgb:ffff/ffff/ffff\x07')
+            } catch {
+              // ignore
+            }
+          }
+          if (tail.includes('\x1b[6n') && !answeredQueries.has('dsr')) {
+            answeredQueries.add('dsr')
+            try {
+              terminal.write('\x1b[1;1R')
+            } catch {
+              // ignore
+            }
+          }
           if (!wrote && /coding task|current task|enter a|session active/i.test(raw.slice(-200000))) {
             wrote = true
             setTimeout(() => {

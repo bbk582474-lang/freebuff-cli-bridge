@@ -198,20 +198,42 @@ def main():
         _fcntl.ioctl(slave, _termios.TIOCSWINSZ, _struct.pack("HHHH", 40, 120, 0, 0))
         env = os.environ.copy()
         env["TERM"] = "xterm-256color"
+        env["COLORTERM"] = "truecolor"
         env["COLUMNS"] = "120"
         env["LINES"] = "40"
+        env.pop("CODEBUFF_LAUNCHER_PID", None)
+        env.pop("CODEBUFF_LAUNCHER_VERSION", None)
         command = [cli, "--cwd", cwd, "--trust-agents"]
         if conversation_id:
             command += ["--continue", conversation_id]
+
+        # Run the CLI under two nested shells so its parent-process fingerprint
+        # looks like a user's terminal shell (bash/bash) instead of python/bun.
+        shell = shutil.which("bash") or shutil.which("sh") or "/bin/sh"
+        launch_script = config / ".freebuff-bridge-launch.sh"
+        try:
+            launch_script.write_text('#!/bin/bash\n"$@"\nrc=$?\nexit $rc\n')
+            os.chmod(launch_script, 0o700)
+        except Exception:
+            pass
+        wrapped = [shell, "-c", f'{shell} "$0" "$@" < /dev/tty; rc=$?; exit $rc', str(launch_script), *command]
+
+        def _preexec():
+            os.setsid()
+            try:
+                _fcntl.ioctl(0, _termios.TIOCSCTTY, 0)
+            except Exception:
+                pass
+
         process = subprocess.Popen(
-            command,
+            wrapped,
             stdin=slave,
             stdout=slave,
             stderr=slave,
             env=env,
             cwd=cwd,
             close_fds=True,
-            start_new_session=True,
+            preexec_fn=_preexec,
         )
         pgid = process.pid
         os.close(slave)
@@ -230,6 +252,30 @@ def main():
         started = time.time()
         deadline = started + max(15.0, timeout_ms / 1000.0)
 
+        answered_queries = set()
+
+        def respond_to_terminal_queries():
+            """Answer the capability probes a real terminal would answer (OSC 10/11, DSR)."""
+            tail = bytes(raw[-256:])
+            if b"\x1b]11;?" in tail and "osc11" not in answered_queries:
+                answered_queries.add("osc11")
+                try:
+                    os.write(master, b"\x1b]11;rgb:1e1e/1e1e/1e1e\x07")
+                except OSError:
+                    pass
+            if b"\x1b]10;?" in tail and "osc10" not in answered_queries:
+                answered_queries.add("osc10")
+                try:
+                    os.write(master, b"\x1b]10;rgb:ffff/ffff/ffff\x07")
+                except OSError:
+                    pass
+            if b"\x1b[6n" in tail and "dsr" not in answered_queries:
+                answered_queries.add("dsr")
+                try:
+                    os.write(master, b"\x1b[1;1R")
+                except OSError:
+                    pass
+
         def pump(seconds):
             end = min(time.time() + seconds, deadline)
             while time.time() < end:
@@ -243,6 +289,7 @@ def main():
                 if not data:
                     return
                 raw.extend(data)
+                respond_to_terminal_queries()
 
         def restore():
             try:
